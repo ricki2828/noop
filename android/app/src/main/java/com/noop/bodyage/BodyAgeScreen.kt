@@ -1,6 +1,27 @@
 package com.noop.bodyage
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
+import com.noop.ui.rememberReduceMotion
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,7 +29,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -162,9 +183,18 @@ fun BodyAgePlusToday(vm: AppViewModel) {
             snap, profile.age.toDouble(), failed = loadFailed && snap == null,
             onClick = { if (loadFailed && snap == null) retry() else open = true },
         )
-        if (snap != null && (snap.drinksYesterday == null || picked != null)) {
+        val reduceMotion = rememberReduceMotion()
+        // Enter slower than exit (asymmetric); with animations off both snap.
+        AnimatedVisibility(
+            visible = snap != null && (snap.drinksYesterday == null || picked != null),
+            enter = expandVertically(tween(if (reduceMotion) 0 else 260)) + fadeIn(tween(if (reduceMotion) 0 else 260)),
+            exit = shrinkVertically(tween(if (reduceMotion) 0 else 180)) + fadeOut(tween(if (reduceMotion) 0 else 140)),
+        ) {
+            // Keep the chosen chip lit while the card collapses (picked is cleared when the reload lands).
+            val held = remember { mutableStateOf<Int?>(null) }
+            if (picked != null) held.value = picked
             NoopCard {
-                DrinksRow(selected = picked, failed = saveFailed, onPick = ::answer)
+                DrinksRow(selected = if (saveFailed) null else picked ?: held.value, failed = saveFailed, onPick = ::answer)
             }
         }
     }
@@ -227,17 +257,47 @@ private fun DrinksRow(selected: Int?, failed: Boolean, onPick: (Int) -> Unit) {
 @Composable
 private fun DrinkChip(label: String, description: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val shape = RoundedCornerShape(Metrics.cornerPill)
+    val reduceMotion = rememberReduceMotion()
+    val haptic = LocalHapticFeedback.current
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val ms = if (reduceMotion) 0 else 140
+    val scale by animateFloatAsState(if (pressed && !reduceMotion) 0.94f else 1f, tween(if (reduceMotion) 0 else 90), label = "chipScale")
+    val fill by animateColorAsState(if (selected) Palette.accentMuted else Palette.surfaceInset, tween(ms), label = "chipFill")
+    val edge by animateColorAsState(if (selected) Palette.hairlineStrong else Palette.hairline, tween(ms), label = "chipEdge")
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
-            .background(if (selected) Palette.accentMuted else Palette.surfaceInset)
-            .border(Metrics.divider, if (selected) Palette.hairlineStrong else Palette.hairline, shape)
-            .clickable(onClick = onClick)
+            .background(fill)
+            .border(Metrics.divider, edge, shape)
+            .clickable(interactionSource = source, indication = LocalIndication.current) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         Text(label, style = NoopType.number(18f), color = Palette.textPrimary, modifier = Modifier.padding(vertical = Metrics.space8))
+    }
+}
+
+/** Horizontal meter: filled share = how much of the target is reached; the rest is what is recoverable. */
+@Composable
+private fun GapMeter(progress: Float, color: Color) {
+    val reduceMotion = rememberReduceMotion()
+    val shown by animateFloatAsState(progress, tween(if (reduceMotion) 0 else 400), label = "gap")
+    val shape = RoundedCornerShape(Metrics.cornerPill)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(shape)
+            .background(Palette.surfaceInset)
+            .clearAndSetSemantics {}, // decorative: the row's merged description carries the numbers
+    ) {
+        Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(shown).clip(shape).background(color))
     }
 }
 
@@ -246,20 +306,34 @@ private fun BodyAgeDialog(
     snap: BodyAgeSnapshot?, failed: Boolean, store: DrinksStore,
     onRetry: () -> Unit, onDrinks: () -> Unit, onClose: () -> Unit,
 ) {
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(modifier = Modifier.fillMaxSize().background(Palette.surfaceBase)) {
-            ScreenScaffold(
-                title = BodyAgeCopy.NAME,
-                subtitle = BodyAgeCopy.SCREEN_SUBTITLE,
-                trailing = { CloseChip(onClose) },
-            ) {
-                if (snap == null && failed) {
-                    Text(BodyAgeCopy.LOAD_ERROR, style = NoopType.subhead, color = Palette.statusWarning)
-                    ActionChip(BodyAgeCopy.RETRY, onRetry)
-                } else if (snap == null) {
-                    Text(BodyAgeCopy.LOADING, style = NoopType.subhead, color = Palette.textTertiary)
-                } else {
-                    BodyAgeContent(snap, store, onDrinks)
+    val reduceMotion = rememberReduceMotion()
+    // Starts hidden, flips to shown on first composition (enter); closing flips back and only then dismisses (exit).
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
+    val latestOnClose by rememberUpdatedState(onClose)
+    LaunchedEffect(visible.currentState, visible.targetState) {
+        if (!visible.currentState && !visible.targetState) latestOnClose()
+    }
+    val requestClose = { visible.targetState = false }
+    Dialog(onDismissRequest = requestClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        AnimatedVisibility(
+            visibleState = visible,
+            enter = slideInVertically(tween(if (reduceMotion) 0 else 300)) { it / 10 } + fadeIn(tween(if (reduceMotion) 0 else 260)),
+            exit = slideOutVertically(tween(if (reduceMotion) 0 else 180)) { it / 14 } + fadeOut(tween(if (reduceMotion) 0 else 160)),
+        ) {
+            Box(modifier = Modifier.fillMaxSize().background(Palette.surfaceBase)) {
+                ScreenScaffold(
+                    title = BodyAgeCopy.NAME,
+                    subtitle = BodyAgeCopy.SCREEN_SUBTITLE,
+                    trailing = { CloseChip(requestClose) },
+                ) {
+                    if (snap == null && failed) {
+                        Text(BodyAgeCopy.LOAD_ERROR, style = NoopType.subhead, color = Palette.statusWarning)
+                        ActionChip(BodyAgeCopy.RETRY, onRetry)
+                    } else if (snap == null) {
+                        Text(BodyAgeCopy.LOADING, style = NoopType.subhead, color = Palette.textTertiary)
+                    } else {
+                        BodyAgeContent(snap, store, onDrinks)
+                    }
                 }
             }
         }
@@ -304,9 +378,11 @@ private fun BodyAgeContent(snap: BodyAgeSnapshot, store: DrinksStore, onDrinks: 
                         Text(BodyAgeCopy.NOTHING_SHORT, style = NoopType.subhead, color = Palette.textSecondary)
                     }
                     result.shortfalls.forEach { f ->
+                        val progress = BodyAgeVisuals.progress(f.key, f.actual, f.target)
                         Column(
                             modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
-                                contentDescription = BodyAgeCopy.shortfallDescription(f.key, f.actual, f.target, f.years)
+                                contentDescription = BodyAgeCopy.shortfallDescription(f.key, f.actual, f.target, f.years) +
+                                    ". " + BodyAgeCopy.gapMeterDescription(progress)
                             },
                             verticalArrangement = Arrangement.spacedBy(Metrics.space2),
                         ) {
@@ -317,6 +393,7 @@ private fun BodyAgeContent(snap: BodyAgeSnapshot, store: DrinksStore, onDrinks: 
                                 }
                                 Text(BodyAgeCopy.yearsBack(f.years), style = NoopType.subhead, color = Palette.statusWarning)
                             }
+                            GapMeter(progress.toFloat(), Palette.statusWarning)
                             Text(BodyAgeCopy.action(f.key), style = NoopType.footnote, color = Palette.textTertiary)
                         }
                     }
@@ -327,7 +404,15 @@ private fun BodyAgeContent(snap: BodyAgeSnapshot, store: DrinksStore, onDrinks: 
                 NoopCard {
                     Column(verticalArrangement = Arrangement.spacedBy(Metrics.space8)) {
                         result.helping.forEach { f ->
-                            Text(BodyAgeCopy.helpingLine(f.key, f.actual, f.years), style = NoopType.subhead, color = Palette.statusPositive)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+                                    contentDescription = BodyAgeCopy.helpingDescription(f.key, f.actual, f.target, f.years)
+                                },
+                                verticalArrangement = Arrangement.spacedBy(Metrics.space4),
+                            ) {
+                                Text(BodyAgeCopy.helpingLine(f.key, f.actual, f.years), style = NoopType.subhead, color = Palette.statusPositive)
+                                GapMeter(BodyAgeVisuals.progress(f.key, f.actual, f.target).toFloat(), Palette.statusPositive)
+                            }
                         }
                     }
                 }
@@ -346,13 +431,22 @@ private fun BodyAgeContent(snap: BodyAgeSnapshot, store: DrinksStore, onDrinks: 
                         if (i > 0 && p.day.toEpochDay() - snap.trend[i - 1].day.toEpochDay() > 7) seg++
                         "s$seg"
                     }
+                    val trendValues = snap.trend.map { it.bodyAge }
+                    // Domain always contains the chrono age, so the dashed horizon can never fall off the chart.
                     LineChart(
-                        values = snap.trend.map { it.bodyAge },
+                        values = trendValues,
                         modifier = Modifier.fillMaxWidth().height(Metrics.chartHeight),
                         color = Palette.chargeColor,
                         segmentIds = ids,
+                        yDomain = BodyAgeVisuals.horizonDomain(trendValues, result.chronoAge),
+                        baselineValue = result.chronoAge,
                     )
-                    Text(BodyAgeCopy.chronoReference(result.chronoAge), style = NoopType.footnote, color = Palette.textTertiary)
+                    Text(
+                        BodyAgeCopy.chronoReference(result.chronoAge),
+                        style = NoopType.footnote,
+                        color = Palette.textTertiary,
+                        modifier = Modifier.semantics { contentDescription = BodyAgeCopy.chronoHorizonDescription(result.chronoAge) },
+                    )
                 }
                 if (snap.backfillingDays > 0) {
                     Text(BodyAgeCopy.backfilling(snap.backfillingDays), style = NoopType.footnote, color = Palette.textTertiary)

@@ -168,4 +168,14 @@ object BodyAgeCopy {
     /** Merged accessibility description for a shortfall row. */
     fun shortfallDescription(key: FactorKey, actual: Double, target: Double, years: Double): String =
         "${label(key)}, ${gap(key, actual, target)}, ${yearsBack(years)}. ${action(key)}"
+
+    /** Spoken share of the target reached, appended to the row's merged description (the meter itself is silent). */
+    fun gapMeterDescription(progress: Double): String =
+        "${((if (progress.isFinite()) progress else 0.0).coerceIn(0.0, 1.0) * 100).roundToInt()}% of target"
+
+    /** Merged accessibility description for a "helping you" row. */
+    fun helpingDescription(key: FactorKey, actual: Double, target: Double, years: Double): String =
+        "${helpingLine(key, actual, years)}. Target ${targetValue(key, target)}"
+
+    fun chronoHorizonDescription(age: Double): String = "Dashed line marks your age, ${age.roundToInt()}"
 }
